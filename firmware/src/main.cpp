@@ -25,7 +25,8 @@ static constexpr uint32_t SAMPLE_RATE = 16000;
 static constexpr size_t CHUNK = 800;  // 50 ms por trozo
 static constexpr size_t MAX_SAMPLES = SAMPLE_RATE * MAX_RECORD_SECONDS;
 static constexpr size_t WAV_HEADER = 44;
-static uint8_t* wavBuffer = nullptr;  // cabecera WAV + muestras, en PSRAM
+static uint8_t* wavBuffer = nullptr;  // cabecera WAV + muestras (PSRAM si la hay)
+static size_t maxSamples = MAX_SAMPLES;  // menos si no hay PSRAM (M5GO / Core Basic)
 
 // ----------------------------------------------------------------- LEDs
 static constexpr int LED_PIN = 15;
@@ -179,7 +180,7 @@ static size_t recordWhilePressed() {
 
   M5.Speaker.end();  // altavoz y micrófono comparten el mismo periférico (I2S0)
   M5.Mic.begin();
-  while (M5.BtnA.isPressed() && n + CHUNK <= MAX_SAMPLES) {
+  while (M5.BtnA.isPressed() && n + CHUNK <= maxSamples) {
     M5.Mic.record(samples + n, CHUNK, SAMPLE_RATE);
     n += CHUNK;
     M5.update();
@@ -322,9 +323,27 @@ void setup() {
   leds.begin();
   leds.setBrightness(80);
 
-  wavBuffer = (uint8_t*)ps_malloc(WAV_HEADER + MAX_SAMPLES * sizeof(int16_t));
+  // El FIRE tiene PSRAM: 8 s de audio. Sin ella (M5GO, Core Basic) se usa la
+  // RAM interna, donde solo caben unos segundos.
+  Serial.printf("PSRAM: %u bytes\n", (unsigned)ESP.getPsramSize());
+  if (psramFound()) {
+    wavBuffer = (uint8_t*)ps_malloc(WAV_HEADER + MAX_SAMPLES * sizeof(int16_t));
+  }
   if (!wavBuffer) {
-    drawFace(Mood::Sad, "Sin memoria PSRAM");
+    for (size_t secs = 3; secs >= 2 && !wavBuffer; --secs) {
+      maxSamples = SAMPLE_RATE * secs;
+      wavBuffer = (uint8_t*)heap_caps_malloc(WAV_HEADER + maxSamples * sizeof(int16_t),
+                                             MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    }
+    if (wavBuffer) {
+      char aviso[24];
+      snprintf(aviso, sizeof(aviso), "Graba %u s", (unsigned)(maxSamples / SAMPLE_RATE));
+      drawFace(Mood::Happy, "Sin PSRAM", aviso);
+      delay(2000);
+    }
+  }
+  if (!wavBuffer) {
+    drawFace(Mood::Sad, "Sin memoria");
     while (true) delay(1000);
   }
 
