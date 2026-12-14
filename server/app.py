@@ -1,7 +1,9 @@
 """Servidor para el mando musical por voz (M5Stack FIRE -> moOde).
 
 Endpoints:
-  POST /voz              audio WAV del FIRE -> entiende y actúa
+  POST /voz              voz del FIRE -> entiende y actúa. Admite un WAV o
+                         audio en bruto (Content-Type: audio/L16; rate=16000),
+                         que el FIRE envía por trozos mientras se habla
   POST /texto            texto plano (para probar sin el FIRE)
   POST /control/<cmd>    pausa | seguir | parar | siguiente | anterior |
                          subir_volumen | bajar_volumen
@@ -9,8 +11,13 @@ Endpoints:
 """
 from __future__ import annotations
 
+import io
 import logging
 import os
+import re
+import sys
+import wave
+from array import array
 from pathlib import Path
 
 from flask import Flask, jsonify, request
@@ -61,6 +68,30 @@ def crear_cerebro():
 
 cerebro = crear_cerebro()
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # unos 4 minutos de voz
+
+
+def pcm_a_wav(pcm: bytes, rate: int) -> bytes:
+    """PCM de 16 bits mono -> WAV, quitando el nivel de continua y subiendo el
+    volumen (el micro del FIRE es bajito): hasta x12, con el pico a 26000."""
+    muestras = array("h")
+    muestras.frombytes(pcm[: len(pcm) // 2 * 2])
+    if sys.byteorder != "little":
+        muestras.byteswap()
+    if muestras:
+        dc = sum(muestras) // len(muestras)
+        pico = max(1, max(abs(v - dc) for v in muestras))
+        g = min(12.0, 26000.0 / pico)
+        muestras = array("h", (max(-32768, min(32767, int((v - dc) * g))) for v in muestras))
+        if sys.byteorder != "little":
+            muestras.byteswap()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(muestras.tobytes())
+    return buf.getvalue()
 
 
 def respuesta(ok: bool, mensaje: str, oido: str = "", titulo: str | None = None):
@@ -115,9 +146,19 @@ def ejecutar(intent: Intent):
 
 @app.post("/voz")
 def voz():
-    wav = request.get_data()
-    if len(wav) < 1000:
-        return respuesta(False, "No te he oido")
+    datos = request.get_data()
+    tipo = (request.content_type or "").lower()
+    if tipo.startswith(("audio/l16", "audio/pcm")):  # el FIRE, por trozos
+        m = re.search(r"rate=(\d+)", tipo)
+        rate = int(m.group(1)) if m else 16000
+        if len(datos) < rate:  # menos de medio segundo (2 bytes por muestra)
+            return respuesta(False, "No te he oido")
+        wav = pcm_a_wav(datos, rate)
+        log.info("Voz: %.1f s", len(datos) / 2 / rate)
+    else:
+        wav = datos
+        if len(wav) < 1000:
+            return respuesta(False, "No te he oido")
     return ejecutar(cerebro.entender(wav))
 
 

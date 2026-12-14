@@ -5,8 +5,9 @@
 //  Botón B (centro):                      pausa / seguir
 //  Botón C (derecha):                     siguiente canción
 //
-//  El FIRE graba la voz y la envía al servidor de la Raspberry Pi,
-//  que la entiende, busca la canción y la pone en moOde.
+//  El FIRE envía la voz al servidor de la Raspberry Pi mientras se habla
+//  (por trozos, sin guardarla entera: no necesita PSRAM), y el servidor
+//  la entiende, busca la canción y la pone en moOde.
 // =====================================================================
 #include <M5Unified.h>
 #include <WiFi.h>
@@ -24,8 +25,8 @@
 static constexpr uint32_t SAMPLE_RATE = 16000;
 static constexpr size_t CHUNK = 800;  // 50 ms por trozo
 static constexpr size_t MAX_SAMPLES = SAMPLE_RATE * MAX_RECORD_SECONDS;
-static constexpr size_t WAV_HEADER = 44;
-static uint8_t* wavBuffer = nullptr;  // cabecera WAV + muestras, en PSRAM
+// Tres trozos en rotación: se envía uno mientras el micro llena los otros dos.
+static int16_t micBuf[3][CHUNK];
 
 // ----------------------------------------------------------------- LEDs
 static constexpr int LED_PIN = 15;
@@ -159,50 +160,104 @@ static bool ensureWifi() {
 }
 
 // =====================================================================
-//  Grabación: mientras el botón A siga pulsado
+//  Voz: se graba y se envía a la vez (HTTP "chunked", PCM 16 bits mono)
 // =====================================================================
-static void writeWavHeader(uint8_t* h, uint32_t dataBytes) {
-  auto w32 = [](uint8_t* p, uint32_t v) { memcpy(p, &v, 4); };
-  auto w16 = [](uint8_t* p, uint16_t v) { memcpy(p, &v, 2); };
-  memcpy(h, "RIFF", 4);  w32(h + 4, 36 + dataBytes);
-  memcpy(h + 8, "WAVEfmt ", 8);
-  w32(h + 16, 16); w16(h + 20, 1); w16(h + 22, 1);  // PCM, mono
-  w32(h + 24, SAMPLE_RATE); w32(h + 28, SAMPLE_RATE * 2);
-  w16(h + 32, 2); w16(h + 34, 16);
-  memcpy(h + 36, "data", 4); w32(h + 40, dataBytes);
+// SERVER_URL = "http://IP:PUERTO" -> IP y puerto
+static bool serverHostPort(String& host, uint16_t& port) {
+  String url = SERVER_URL;
+  if (!url.startsWith("http://")) return false;
+  url = url.substring(7);
+  const int slash = url.indexOf('/');
+  if (slash >= 0) url = url.substring(0, slash);
+  const int colon = url.indexOf(':');
+  host = colon >= 0 ? url.substring(0, colon) : url;
+  port = colon >= 0 ? (uint16_t)url.substring(colon + 1).toInt() : 80;
+  return host.length() && port;
 }
 
-// Devuelve el número de muestras grabadas
-static size_t recordWhilePressed() {
-  int16_t* samples = reinterpret_cast<int16_t*>(wavBuffer + WAV_HEADER);
-  size_t n = 0;
+static bool sendChunk(WiFiClient& c, const void* data, size_t len) {
+  char head[12];
+  const int h = snprintf(head, sizeof(head), "%X\r\n", (unsigned)len);
+  return c.write((const uint8_t*)head, h) == (size_t)h &&
+         c.write((const uint8_t*)data, len) == len &&
+         c.write((const uint8_t*)"\r\n", 2) == 2;
+}
+
+// Abre la conexión, graba mientras el botón A siga pulsado y envía cada trozo
+// en cuanto está lleno. Deja la respuesta pendiente de leer en `c`.
+// Devuelve false si no llega al servidor; en `samples`, lo grabado.
+static bool streamVoice(WiFiClient& c, size_t& samples) {
+  samples = 0;
+  String host;
+  uint16_t port = 0;
+  if (!ensureWifi()) return false;
+  if (!serverHostPort(host, port)) {
+    Serial.println("SERVER_URL debe ser http://IP:PUERTO");
+    return false;
+  }
+  c.setNoDelay(true);
+  if (!c.connect(host.c_str(), port, 4000)) {
+    Serial.printf("HTTP /voz -> no conecta con %s:%u\n", host.c_str(), port);
+    return false;
+  }
+  c.printf("POST /voz HTTP/1.1\r\nHost: %s:%u\r\n"
+           "Content-Type: audio/L16; rate=%u; channels=1\r\n"
+           "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+           host.c_str(), port, (unsigned)SAMPLE_RATE);
 
   M5.Speaker.end();  // altavoz y micrófono comparten el mismo periférico (I2S0)
   M5.Mic.begin();
-  while (M5.BtnA.isPressed() && n + CHUNK <= MAX_SAMPLES) {
-    M5.Mic.record(samples + n, CHUNK, SAMPLE_RATE);
-    n += CHUNK;
+  // El micro admite dos trozos en cola y record() espera a que quede un hueco:
+  // cuando acepta el siguiente, el más antiguo ya está lleno y se puede enviar.
+  M5.Mic.record(micBuf[0], CHUNK, SAMPLE_RATE);
+  M5.Mic.record(micBuf[1], CHUNK, SAMPLE_RATE);
+  size_t queued = 2 * CHUNK, k = 0;
+  bool sent = true;
+  while (sent && M5.BtnA.isPressed() && queued + CHUNK <= MAX_SAMPLES) {
+    M5.Mic.record(micBuf[(k + 2) % 3], CHUNK, SAMPLE_RATE);
+    queued += CHUNK;
+    sent = sendChunk(c, micBuf[k], sizeof(micBuf[k]));
+    samples += CHUNK;
+    k = (k + 1) % 3;
     M5.update();
   }
   while (M5.Mic.isRecording()) delay(1);
   M5.Mic.end();
   M5.Speaker.begin();
 
-  // Normalizar volumen (el micro del FIRE es bajito) y quitar nivel de continua
-  if (n) {
-    int64_t sum = 0;
-    for (size_t i = 0; i < n; i++) sum += samples[i];
-    const int32_t dc = sum / (int64_t)n;
-    int32_t peak = 1;
-    for (size_t i = 0; i < n; i++) {
-      int32_t v = samples[i] - dc;
-      samples[i] = v;
-      peak = max(peak, abs(v));
-    }
-    const float gain = min(12.0f, 26000.0f / peak);
-    for (size_t i = 0; i < n; i++) samples[i] = (int16_t)(samples[i] * gain);
+  // Los dos últimos trozos, ya llenos, y el final del envío
+  for (int i = 0; i < 2 && sent; i++, k = (k + 1) % 3) {
+    sent = sendChunk(c, micBuf[k], sizeof(micBuf[k]));
+    samples += CHUNK;
   }
-  return n;
+  if (sent) sent = c.write((const uint8_t*)"0\r\n\r\n", 5) == 5;
+  if (!sent) {
+    Serial.println("HTTP /voz -> envio cortado");
+    c.stop();
+  }
+  return sent;
+}
+
+// Lee la respuesta HTTP de `c` (el servidor cierra al terminar) y su JSON
+static bool readJsonResponse(WiFiClient& c, JsonDocument& out, uint32_t timeoutMs) {
+  String resp;
+  const uint32_t t0 = millis();
+  while (millis() - t0 < timeoutMs) {
+    while (c.available()) resp += (char)c.read();
+    if (!c.connected() && !c.available()) break;
+    delay(5);
+  }
+  const int code = resp.startsWith("HTTP/1.") ? resp.substring(9, 12).toInt() : 0;
+  const int body = resp.indexOf("\r\n\r\n");
+  if (code <= 0 || body < 0) {
+    Serial.printf("HTTP /voz -> sin respuesta completa (%u bytes)\n", resp.length());
+    return false;
+  }
+  if (deserializeJson(out, resp.substring(body + 4))) {
+    Serial.printf("HTTP /voz -> %d, respuesta no es JSON\n", code);
+    return false;
+  }
+  return true;
 }
 
 // =====================================================================
@@ -244,20 +299,25 @@ static void handleVoice() {
   drawFace(Mood::Listening, "Te escucho...", "Suelta el boton al terminar");
   setLeds(leds.Color(60, 0, 0));
 
-  const size_t n = recordWhilePressed();
+  WiFiClient c;
+  size_t n = 0;
+  const bool sent = streamVoice(c, n);
   beepEnd();
-  if (n < SAMPLE_RATE / 2) {  // menos de medio segundo: pulsación sin querer
+  if (sent && n < SAMPLE_RATE / 2) {  // menos de medio segundo: pulsación sin querer
+    c.stop();
     showIdle();
     return;
   }
 
-  drawFace(Mood::Thinking, "Pensando...");
-  setLeds(leds.Color(60, 30, 0));
-  const size_t bytes = n * sizeof(int16_t);
-  writeWavHeader(wavBuffer, bytes);
-
   JsonDocument doc;
-  if (!postToServer("/voz", wavBuffer, WAV_HEADER + bytes, "audio/wav", doc, 45000)) {
+  bool answered = false;
+  if (sent) {
+    drawFace(Mood::Thinking, "Pensando...");
+    setLeds(leds.Color(60, 30, 0));
+    answered = readJsonResponse(c, doc, 45000);
+  }
+  c.stop();
+  if (!answered) {
     beepError();
     drawFace(Mood::Sad, "Uy, no llego", "al servidor de musica");
     setLeds(leds.Color(40, 0, 40));
@@ -321,12 +381,6 @@ void setup() {
   M5.Speaker.setVolume(140);
   leds.begin();
   leds.setBrightness(80);
-
-  wavBuffer = (uint8_t*)ps_malloc(WAV_HEADER + MAX_SAMPLES * sizeof(int16_t));
-  if (!wavBuffer) {
-    drawFace(Mood::Sad, "Sin memoria PSRAM");
-    while (true) delay(1000);
-  }
 
   if (!ensureWifi()) {
     drawFace(Mood::Sad, "Sin Wi-Fi", "Revisa include/config.h");

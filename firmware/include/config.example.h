@@ -9,5 +9,6 @@
 // Puedes usar la IP (más fiable) o el nombre .local
 #define SERVER_URL    "http://192.168.1.50:8080"
 
-// Segundos máximos de grabación mientras se mantiene pulsado el botón A
-#define MAX_RECORD_SECONDS 8
+// Segundos máximos de grabación mientras se mantiene pulsado el botón A.
+// El audio se envía mientras se habla, así que no depende de la memoria del FIRE.
+#define MAX_RECORD_SECONDS 15
