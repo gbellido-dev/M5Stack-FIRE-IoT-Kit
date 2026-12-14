@@ -1,0 +1,2 @@
+# Solo para el modo 100% local (sin Gemini): reconocimiento de voz en la propia Pi
+faster-whisper>=1.0
