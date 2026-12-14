@@ -130,11 +130,11 @@ static bool streamVoice(WiFiClient& c, size_t& samples) {
     Serial.println("SERVER_URL debe ser http://IP:PUERTO");
     return false;
   }
-  c.setNoDelay(true);
   if (!c.connect(host.c_str(), port, 4000)) {
     Serial.printf("HTTP /voz -> no conecta con %s:%u\n", host.c_str(), port);
     return false;
   }
+  c.setNoDelay(true);  // cada trozo sale en cuanto se escribe (tras connect)
   c.printf("POST /voz HTTP/1.1\r\nHost: %s:%u\r\n"
            "Content-Type: audio/L16; rate=%u; channels=1\r\n"
            "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
@@ -149,7 +149,18 @@ static bool streamVoice(WiFiClient& c, size_t& samples) {
   size_t queued = 2 * CHUNK, k = 0;
   bool sent = true;
   float floorLvl = 1e9f, peakLvl = 0;
-  while (sent && M5.BtnA.isPressed() && queued + CHUNK <= MAX_SAMPLES) {
+  // El botón A va al GPIO39, que en el ESP32 da lecturas falsas de "suelto"
+  // mientras el Wi-Fi transmite: solo se da por soltado tras 250 ms seguidos.
+  uint32_t releasedAt = 0;
+  auto stillHeld = [&releasedAt]() {
+    if (M5.BtnA.isPressed()) {
+      releasedAt = 0;
+      return true;
+    }
+    if (!releasedAt) releasedAt = millis();
+    return millis() - releasedAt < 250;
+  };
+  while (sent && stillHeld() && queued + CHUNK <= MAX_SAMPLES) {
     M5.Mic.record(micBuf[(k + 2) % 3], CHUNK, SAMPLE_RATE);
     queued += CHUNK;
     mouthFollowsVoice(micBuf[k], floorLvl, peakLvl);

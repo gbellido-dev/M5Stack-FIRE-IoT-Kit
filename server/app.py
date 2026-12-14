@@ -148,6 +148,7 @@ def ejecutar(intent: Intent):
 def voz():
     datos = request.get_data()
     tipo = (request.content_type or "").lower()
+    log.info("/voz recibido: %d bytes, tipo %r, chunked=%s", len(datos), tipo, request.headers.get("Transfer-Encoding"))
     if tipo.startswith(("audio/l16", "audio/pcm")):  # el FIRE, por trozos
         m = re.search(r"rate=(\d+)", tipo)
         rate = int(m.group(1)) if m else 16000
