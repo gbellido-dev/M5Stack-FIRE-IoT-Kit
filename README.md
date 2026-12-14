@@ -89,8 +89,11 @@ interfaz de moOde.
 
 ## 3. Programar el M5Stack FIRE (Visual Studio Code)
 
-1. Instala **Visual Studio Code** y, dentro, la extensión **PlatformIO IDE**.
-2. En VS Code: *File → Open Folder…* y abre la carpeta **`firmware`** de este proyecto.
+1. Instala **Visual Studio Code** y, dentro, la extensión **PlatformIO IDE**
+   (al abrir el repo, VS Code te la recomienda automáticamente).
+2. En VS Code: *File → Open Folder…* y abre la **carpeta del repositorio** entera.
+   PlatformIO detecta el proyecto por el `platformio.ini` de la raíz; la primera
+   vez tarda unos minutos en descargar las herramientas del ESP32.
 3. Copia `firmware/include/config.example.h` como `firmware/include/config.h` y rellena:
    - el nombre y la contraseña de tu Wi‑Fi (tiene que ser de **2,4 GHz**: el ESP32 no usa 5 GHz);
    - `SERVER_URL` con la IP de la Pi, por ejemplo `http://192.168.1.50:8080`.
@@ -134,7 +137,8 @@ radio.
 ## Estructura del proyecto
 
 ```
-firmware/          Programa del M5Stack FIRE (PlatformIO, C++, M5Unified)
+platformio.ini     Proyecto PlatformIO (en la raíz para que VS Code lo detecte)
+firmware/          Programa del M5Stack FIRE (C++, M5Unified)
   src/main.cpp     Botones, grabación, carita, LEDs y comunicación con la Pi
 server/            Servidor para la Raspberry Pi (Python, Flask)
   app.py           API: /voz, /texto, /control/<orden>, /estado

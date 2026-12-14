@@ -1,0 +1,7 @@
+# PlatformIO
+.pio/
+.vscode/*
+!.vscode/extensions.json
+
+# Datos privados (Wi-Fi)
+firmware/include/config.h
