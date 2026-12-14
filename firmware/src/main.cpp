@@ -140,8 +140,15 @@ static bool streamVoice(WiFiClient& c, size_t& samples) {
            "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
            host.c_str(), port, (unsigned)SAMPLE_RATE);
 
+  // Botón A leído directamente en su pin (GPIO39, a nivel bajo al pulsar),
+  // además de con M5Unified: con el micro encendido, la librería lo da por
+  // suelto aunque se mantenga pulsado.
+  auto pinPressed = []() { return digitalRead(39) == LOW; };
+  Serial.printf("[boton] antes del micro: lib=%d pin=%d\n", M5.BtnA.isPressed(), pinPressed());
+
   M5.Speaker.end();  // altavoz y micrófono comparten el mismo periférico (I2S0)
   M5.Mic.begin();
+  const uint32_t t0 = millis();
   // El micro admite dos trozos en cola y record() espera a que quede un hueco:
   // cuando acepta el siguiente, el más antiguo ya está lleno y se puede enviar.
   M5.Mic.record(micBuf[0], CHUNK, SAMPLE_RATE);
@@ -149,11 +156,16 @@ static bool streamVoice(WiFiClient& c, size_t& samples) {
   size_t queued = 2 * CHUNK, k = 0;
   bool sent = true;
   float floorLvl = 1e9f, peakLvl = 0;
-  // El botón A va al GPIO39, que en el ESP32 da lecturas falsas de "suelto"
-  // mientras el Wi-Fi transmite: solo se da por soltado tras 250 ms seguidos.
-  uint32_t releasedAt = 0;
-  auto stillHeld = [&releasedAt]() {
-    if (M5.BtnA.isPressed()) {
+  // Se da por soltado tras 250 ms seguidos sin ver el botón pulsado por
+  // ninguna de las dos vías (evita lecturas falsas sueltas del GPIO39).
+  uint32_t releasedAt = 0, lastLog = 0;
+  auto stillHeld = [&]() {
+    const bool lib = M5.BtnA.isPressed(), pin = pinPressed();
+    if (millis() - lastLog >= 100) {  // diagnóstico: qué ve cada lectura
+      lastLog = millis();
+      Serial.printf("[boton] %5lu ms: lib=%d pin=%d\n", (unsigned long)(millis() - t0), lib, pin);
+    }
+    if (lib || pin) {
       releasedAt = 0;
       return true;
     }
@@ -169,6 +181,8 @@ static bool streamVoice(WiFiClient& c, size_t& samples) {
     k = (k + 1) % 3;
     M5.update();
   }
+  Serial.printf("[boton] fin a los %lu ms: %s\n", (unsigned long)(millis() - t0),
+                !sent ? "envio cortado" : queued + CHUNK > MAX_SAMPLES ? "tiempo maximo" : "boton suelto");
   while (M5.Mic.isRecording()) delay(1);
   M5.Mic.end();
   avatar.setMouthOpenRatio(0.0f);
