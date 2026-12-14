@@ -352,6 +352,14 @@ void loop() {
 
   pollStatus();
 
+  // Batería cada 10 s (el IP5306 del FIRE da el nivel en pasos de 25 %)
+  static uint32_t lastBattery = 0;
+  if (!lastBattery || millis() - lastBattery > 10000) {
+    lastBattery = millis();
+    setBattery(M5.Power.getBatteryLevel(),
+               M5.Power.isCharging() == m5::Power_Class::is_charging);
+  }
+
   if (faceMood == Mood::Playing) singAlong();
 
   // Tras 2 minutos sin tocar nada: pantalla más tenue y, si no suena música,

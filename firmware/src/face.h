@@ -29,6 +29,35 @@ static void setCaption(const String& l1, const String& l2) {
   portEXIT_CRITICAL(&captionMux);
 }
 
+// Batería: la escribe loop() y la dibuja la tarea de la cara (un byte cada
+// dato, así que se leen y escriben enteros sin bloqueo)
+static volatile int8_t batteryLevel = -1;  // 0-100; -1 = desconocida
+static volatile bool batteryCharging = false;
+
+static void setBattery(int level, bool charging) {
+  batteryLevel = level < 0 ? -1 : (level > 100 ? 100 : level);
+  batteryCharging = charging;
+}
+
+// Arriba a la derecha: "75%" y una pila; "+75%" si está cargando.
+// Con 15 % o menos, y sin cargar, parpadea.
+static void drawBattery(M5Canvas* spi, uint16_t fg) {
+  const int lvl = batteryLevel;
+  const bool chg = batteryCharging;
+  if (lvl < 0) return;
+  if (!chg && lvl <= 15 && (lgfx::millis() / 500) % 2) return;
+  constexpr int x = 282, y = 6, w = 28, h = 13;
+  spi->drawRect(x, y, w, h, fg);
+  spi->fillRect(x + w, y + 4, 3, h - 8, fg);  // polo
+  const int fill = (w - 4) * lvl / 100;
+  if (fill > 0) spi->fillRect(x + 2, y + 2, fill, h - 4, fg);
+  char txt[8];
+  snprintf(txt, sizeof(txt), chg ? "+%d%%" : "%d%%", lvl);
+  spi->setFont(&fonts::Font2);
+  spi->setTextDatum(middle_right);
+  spi->drawString(txt, x - 4, y + h / 2 + 1);
+}
+
 // La boca de siempre + el rótulo, dibujados en el mismo lienzo que la cara
 // (así no hay dos tareas escribiendo a la vez en la pantalla).
 class CaptionMouth final : public Drawable {
@@ -47,6 +76,7 @@ class CaptionMouth final : public Drawable {
     const uint16_t fg = ctx->getColorDepth() == 1 ? 1 : ctx->getColorPalette()->get(COLOR_PRIMARY);
     spi->setTextColor(fg);
     spi->setTextSize(1);
+    drawBattery(spi, fg);
     if (l1[0]) {
       spi->setFont(&fonts::FreeSansBold12pt7b);
       spi->setTextDatum(top_center);
