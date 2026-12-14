@@ -21,8 +21,15 @@ Las niñas mantienen pulsado un botón del **M5Stack FIRE**, piden una canción
 | **B** (centro) | Pausa / seguir |
 | **C** (derecha) | Siguiente canción |
 
-La carita de la pantalla y los LEDs laterales cambian de color: 🔵 esperando,
-🔴 escuchando, 🟠 pensando, 🟢 sonando, 🟣 algo ha ido mal.
+La pantalla muestra una cara animada hecha con
+[M5Stack-Avatar](https://github.com/meganetaaan/m5stack-avatar), la librería de
+caras de Stack-chan: parpadea, respira y mira a los lados; abre la boca al ritmo
+de la voz mientras escucha, "canta" mientras suena la música y se duerme si
+nadie la usa. Debajo, un rótulo con el mensaje y el título de la canción (si no
+cabe, se desplaza). El fondo y los LEDs laterales cambian de color:
+🔵 esperando, 🔴 escuchando, 🟠 pensando, 🟢 sonando, 🟣 algo ha ido mal.
+
+![Caras del mando: esperando, escuchando, pensando, marchando, sonando, error y dormido](docs/caras.png)
 
 ---
 
@@ -139,7 +146,8 @@ radio.
 ```
 platformio.ini     Proyecto PlatformIO (en la raíz para que VS Code lo detecte)
 firmware/          Programa del M5Stack FIRE (C++, M5Unified)
-  src/main.cpp     Botones, grabación, carita, LEDs y comunicación con la Pi
+  src/main.cpp     Botones, voz por trozos, LEDs y comunicación con la Pi
+  src/face.h       Cara animada (M5Stack-Avatar) y rótulo de texto
 server/            Servidor para la Raspberry Pi (Python, Flask)
   app.py           API: /voz, /texto, /control/<orden>, /estado
   intent.py        Entender la frase (Gemini o Whisper local + reglas en español)

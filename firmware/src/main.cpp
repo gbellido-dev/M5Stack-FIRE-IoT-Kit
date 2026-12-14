@@ -14,6 +14,7 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Adafruit_NeoPixel.h>
+#include "face.h"
 
 #if __has_include("config.h")
 #include "config.h"
@@ -34,107 +35,25 @@ static constexpr int LED_COUNT = 10;
 Adafruit_NeoPixel leds(LED_COUNT, LED_PIN, NEO_GRB + NEO_KHZ800);
 
 // --------------------------------------------------------------- estado
-enum class Mood { Idle, Listening, Thinking, Happy, Sad, Sleep };
 static String nowPlaying = "";
 static String playState = "stop";  // play | pause | stop
 static uint32_t lastStatusPoll = 0;
 static uint32_t lastActivity = 0;
-
-// =====================================================================
-//  Pantalla: una carita sencilla + texto
-// =====================================================================
-static uint16_t moodColor(Mood m) {
-  switch (m) {
-    case Mood::Listening: return TFT_RED;
-    case Mood::Thinking:  return TFT_ORANGE;
-    case Mood::Happy:     return TFT_DARKGREEN;
-    case Mood::Sad:       return TFT_PURPLE;
-    case Mood::Sleep:     return TFT_BLACK;
-    default:              return TFT_NAVY;
-  }
-}
 
 static void setLeds(uint32_t color) {
   for (int i = 0; i < LED_COUNT; i++) leds.setPixelColor(i, color);
   leds.show();
 }
 
-static void drawFace(Mood m, const String& line1, const String& line2 = "") {
-  auto& d = M5.Display;
-  const uint16_t bg = moodColor(m);
-  d.startWrite();
-  d.fillScreen(bg);
-
-  // Ojos
-  const int ey = 75, ex1 = 105, ex2 = 215;
-  switch (m) {
-    case Mood::Sleep:
-    case Mood::Thinking:  // ojos cerrados / pensando
-      d.fillRoundRect(ex1 - 25, ey - 4, 50, 8, 4, TFT_WHITE);
-      d.fillRoundRect(ex2 - 25, ey - 4, 50, 8, 4, TFT_WHITE);
-      break;
-    case Mood::Listening:  // ojos muy abiertos
-      d.fillCircle(ex1, ey, 30, TFT_WHITE);
-      d.fillCircle(ex2, ey, 30, TFT_WHITE);
-      d.fillCircle(ex1, ey, 14, TFT_BLACK);
-      d.fillCircle(ex2, ey, 14, TFT_BLACK);
-      break;
-    default:
-      d.fillCircle(ex1, ey, 24, TFT_WHITE);
-      d.fillCircle(ex2, ey, 24, TFT_WHITE);
-      d.fillCircle(ex1 + 4, ey + 2, 10, TFT_BLACK);
-      d.fillCircle(ex2 + 4, ey + 2, 10, TFT_BLACK);
-  }
-
-  // Boca
-  const int mx = 160, my = 135;
-  switch (m) {
-    case Mood::Happy:
-      d.fillArc(mx, my - 10, 40, 32, 20, 160, TFT_WHITE);
-      break;
-    case Mood::Sad:
-      d.fillArc(mx, my + 25, 35, 28, 200, 340, TFT_WHITE);
-      break;
-    case Mood::Listening:
-      d.fillEllipse(mx, my, 16, 20, TFT_WHITE);
-      break;
-    case Mood::Thinking:
-      d.fillCircle(mx - 20, my, 5, TFT_WHITE);
-      d.fillCircle(mx, my, 5, TFT_WHITE);
-      d.fillCircle(mx + 20, my, 5, TFT_WHITE);
-      break;
-    default:
-      d.fillRoundRect(mx - 25, my - 3, 50, 6, 3, TFT_WHITE);
-  }
-
-  // Texto
-  d.setTextColor(TFT_WHITE, bg);
-  d.setTextDatum(middle_center);
-  d.setFont(&fonts::FreeSansBold12pt7b);
-  d.drawString(line1.substring(0, 24), 160, 180);
-  if (line2.length()) {
-    d.setFont(&fonts::FreeSans9pt7b);
-    d.drawString(line2.substring(0, 34), 160, 205);
-  }
-
-  // Etiquetas de los botones
-  d.setFont(&fonts::Font2);
-  d.setTextColor(TFT_LIGHTGREY, bg);
-  d.drawString("Hablar", 65, 230);
-  d.drawString("Pausa", 160, 230);
-  d.drawString("Siguiente", 255, 230);
-  d.endWrite();
-}
-
 static void showIdle() {
   if (playState == "play" && nowPlaying.length()) {
-    drawFace(Mood::Happy, "Sonando:", nowPlaying);
+    setFace(Mood::Playing, "Sonando", nowPlaying);
     setLeds(leds.Color(0, 25, 0));
   } else if (playState == "pause") {
-    drawFace(Mood::Idle, "En pausa", nowPlaying);
+    setFace(Mood::Idle, "En pausa", nowPlaying);
     setLeds(leds.Color(0, 0, 15));
   } else {
-    drawFace(Mood::Idle, "Pideme una cancion!", "Manten pulsado el boton A");
+    setFace(Mood::Idle, "Pideme una cancion!", "Manten pulsado el boton A");
     setLeds(leds.Color(0, 0, 15));
   }
 }
@@ -151,7 +70,7 @@ static void beepError() { M5.Speaker.tone(300, 300); delay(310); }
 // =====================================================================
 static bool ensureWifi() {
   if (WiFi.status() == WL_CONNECTED) return true;
-  drawFace(Mood::Thinking, "Conectando Wi-Fi...", WIFI_SSID);
+  setFace(Mood::Thinking, "Conectando Wi-Fi...", WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
@@ -173,6 +92,22 @@ static bool serverHostPort(String& host, uint16_t& port) {
   host = colon >= 0 ? url.substring(0, colon) : url;
   port = colon >= 0 ? (uint16_t)url.substring(colon + 1).toInt() : 80;
   return host.length() && port;
+}
+
+// Mientras escucha, la boca se mueve con el volumen de la voz (como si imitara).
+// El nivel absoluto del micro varía, así que se compara con lo oído hasta ahora.
+static void mouthFollowsVoice(const int16_t* buf, float& floorLvl, float& peakLvl) {
+  int32_t sum = 0;
+  for (size_t i = 0; i < CHUNK; i++) sum += buf[i];
+  const int32_t dc = sum / (int32_t)CHUNK;
+  uint32_t acc = 0;
+  for (size_t i = 0; i < CHUNK; i++) acc += abs(buf[i] - dc);
+  const float lvl = acc / (float)CHUNK;
+  floorLvl = min(floorLvl, lvl);
+  peakLvl = max(peakLvl * 0.995f, lvl);
+  const float span = peakLvl - floorLvl;
+  float r = span > floorLvl ? (lvl - floorLvl * 1.5f) / span : 0.0f;  // silencio: boca cerrada
+  avatar.setMouthOpenRatio(constrain(r * 1.3f, 0.0f, 1.0f));
 }
 
 static bool sendChunk(WiFiClient& c, const void* data, size_t len) {
@@ -213,9 +148,11 @@ static bool streamVoice(WiFiClient& c, size_t& samples) {
   M5.Mic.record(micBuf[1], CHUNK, SAMPLE_RATE);
   size_t queued = 2 * CHUNK, k = 0;
   bool sent = true;
+  float floorLvl = 1e9f, peakLvl = 0;
   while (sent && M5.BtnA.isPressed() && queued + CHUNK <= MAX_SAMPLES) {
     M5.Mic.record(micBuf[(k + 2) % 3], CHUNK, SAMPLE_RATE);
     queued += CHUNK;
+    mouthFollowsVoice(micBuf[k], floorLvl, peakLvl);
     sent = sendChunk(c, micBuf[k], sizeof(micBuf[k]));
     samples += CHUNK;
     k = (k + 1) % 3;
@@ -223,6 +160,7 @@ static bool streamVoice(WiFiClient& c, size_t& samples) {
   }
   while (M5.Mic.isRecording()) delay(1);
   M5.Mic.end();
+  avatar.setMouthOpenRatio(0.0f);
   M5.Speaker.begin();
 
   // Los dos últimos trozos, ya llenos, y el final del envío
@@ -296,7 +234,7 @@ static void applyStatus(JsonDocument& doc) {
 static void handleVoice() {
   lastActivity = millis();
   beepStart();
-  drawFace(Mood::Listening, "Te escucho...", "Suelta el boton al terminar");
+  setFace(Mood::Listening, "Te escucho...", "Suelta el boton al terminar");
   setLeds(leds.Color(60, 0, 0));
 
   WiFiClient c;
@@ -312,14 +250,14 @@ static void handleVoice() {
   JsonDocument doc;
   bool answered = false;
   if (sent) {
-    drawFace(Mood::Thinking, "Pensando...");
+    setFace(Mood::Thinking, "Mmm...", "Pensando");
     setLeds(leds.Color(60, 30, 0));
     answered = readJsonResponse(c, doc, 45000);
   }
   c.stop();
   if (!answered) {
     beepError();
-    drawFace(Mood::Sad, "Uy, no llego", "al servidor de musica");
+    setFace(Mood::Sad, "Uy, no llego", "al servidor de musica");
     setLeds(leds.Color(40, 0, 40));
     delay(3000);
     showIdle();
@@ -330,11 +268,11 @@ static void handleVoice() {
   const bool ok = doc["ok"] | false;
   const String msg = doc["mensaje"] | "";
   if (ok) {
-    drawFace(Mood::Happy, msg.length() ? msg : "Vale!", nowPlaying);
+    setFace(Mood::Happy, msg.length() ? msg : "Vale!", nowPlaying);
     setLeds(leds.Color(0, 60, 0));
   } else {
     beepError();
-    drawFace(Mood::Sad, msg.length() ? msg : "No te he entendido", "Prueba otra vez");
+    setFace(Mood::Sad, msg.length() ? msg : "No te he entendido", "Prueba otra vez");
     setLeds(leds.Color(40, 0, 40));
   }
   delay(3500);
@@ -348,11 +286,11 @@ static void handleControl(const char* cmd, const char* label) {
   JsonDocument doc;
   if (postToServer(String("/control/") + cmd, nullptr, 0, nullptr, doc, 8000)) {
     applyStatus(doc);
-    drawFace(Mood::Happy, label, nowPlaying);
+    setFace(Mood::Happy, label, nowPlaying);
     delay(1200);
   } else {
     beepError();
-    drawFace(Mood::Sad, "Uy, no llego", "al servidor de musica");
+    setFace(Mood::Sad, "Uy, no llego", "al servidor de musica");
     delay(2000);
   }
   showIdle();
@@ -382,8 +320,12 @@ void setup() {
   leds.begin();
   leds.setBrightness(80);
 
+  avatar.setFace(makeFace());
+  avatar.start();  // 1 bit de color: cabe en la RAM interna, sin PSRAM
+  setFace(Mood::Idle, "Hola!");
+
   if (!ensureWifi()) {
-    drawFace(Mood::Sad, "Sin Wi-Fi", "Revisa include/config.h");
+    setFace(Mood::Sad, "Sin Wi-Fi", "Revisa include/config.h");
     delay(3000);
   }
   lastActivity = millis();
@@ -399,7 +341,14 @@ void loop() {
 
   pollStatus();
 
-  // Ahorro: atenuar pantalla tras 2 minutos sin tocar nada
-  M5.Display.setBrightness(millis() - lastActivity > 120000 ? 20 : 120);
+  if (faceMood == Mood::Playing) singAlong();
+
+  // Tras 2 minutos sin tocar nada: pantalla más tenue y, si no suena música,
+  // se queda dormido (cualquier botón lo despierta)
+  const bool inactive = millis() - lastActivity > 120000;
+  M5.Display.setBrightness(inactive ? 20 : 120);
+  if (inactive && playState != "play" && faceMood == Mood::Idle) {
+    setFace(Mood::Sleep, "Zzz...");
+  }
   delay(10);
 }
