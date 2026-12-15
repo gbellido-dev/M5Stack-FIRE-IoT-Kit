@@ -2,3 +2,6 @@
 config.env
 __pycache__/
 .pytest_cache/
+
+# Frases habladas generadas (se regeneran solas)
+frases/cache/

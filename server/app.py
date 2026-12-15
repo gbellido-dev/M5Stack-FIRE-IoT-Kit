@@ -8,6 +8,8 @@ Endpoints:
   POST /control/<cmd>    pausa | seguir | parar | siguiente | anterior |
                          subir_volumen | bajar_volumen
   GET  /estado           qué está sonando
+  GET  /frases           ids de las frases habladas del ayudante (euskera)
+  GET  /frase/<id>       una frase, en WAV de 16 kHz mono
 """
 from __future__ import annotations
 
@@ -20,8 +22,9 @@ import wave
 from array import array
 from pathlib import Path
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 
+from frases import Frases
 from intent import GeminiBrain, Intent, LocalBrain, entender_texto, fold
 from music import Music
 
@@ -67,6 +70,8 @@ def crear_cerebro():
 
 
 cerebro = crear_cerebro()
+frases = Frases(Path(__file__).with_name("frases"), cfg("FRASES_IDIOMA", "eu"))
+frases.preparar_todas()
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # unos 4 minutos de voz
 
@@ -94,7 +99,8 @@ def pcm_a_wav(pcm: bytes, rate: int) -> bytes:
     return buf.getvalue()
 
 
-def respuesta(ok: bool, mensaje: str, oido: str = "", titulo: str | None = None):
+def respuesta(ok: bool, mensaje: str, oido: str = "", titulo: str | None = None,
+              frase: str = ""):
     try:
         st = music.estado()
     except Exception as e:
@@ -108,6 +114,7 @@ def respuesta(ok: bool, mensaje: str, oido: str = "", titulo: str | None = None)
         "titulo": fold(st.get("titulo", ""))[:60],
         "estado": st.get("estado", "stop"),
         "oido": oido,
+        "frase": frase,  # id de la frase que dice el FIRE (ver frases.py)
     })
 
 
@@ -127,21 +134,28 @@ def mensaje_control(cmd: str) -> str:
     return _MENSAJES.get(cmd, "Vale!")
 
 
+def frase_control(cmd: str) -> str:
+    return "hurrengoa" if cmd == "siguiente" else "ados"
+
+
 def ejecutar(intent: Intent):
     log.info("Oído: %r -> %s %r", intent.oido, intent.accion, intent.busqueda)
     if intent.accion == "nada":
-        return respuesta(False, intent.mensaje or "No te he entendido", intent.oido)
+        return respuesta(False, intent.mensaje or "No te he entendido", intent.oido,
+                         frase="ez_ulertu")
     try:
         if intent.accion == "poner":
             r = music.poner(intent.busqueda)
             if not r["ok"]:
-                return respuesta(False, r["mensaje"], intent.oido)
-            return respuesta(True, intent.mensaje or "Marchando!", intent.oido, r["titulo"])
+                return respuesta(False, r["mensaje"], intent.oido, frase="ez_aurkitu")
+            return respuesta(True, intent.mensaje or "Marchando!", intent.oido, r["titulo"],
+                             frase="hor_doa")
         music.control(intent.accion)
-        return respuesta(True, mensaje_control(intent.accion), intent.oido)
+        return respuesta(True, mensaje_control(intent.accion), intent.oido,
+                         frase=frase_control(intent.accion))
     except Exception:
         log.exception("Error ejecutando %s", intent.accion)
-        return respuesta(False, "Algo ha fallado", intent.oido)
+        return respuesta(False, "Algo ha fallado", intent.oido, frase="arazoa")
 
 
 @app.post("/voz")
@@ -153,13 +167,13 @@ def voz():
         m = re.search(r"rate=(\d+)", tipo)
         rate = int(m.group(1)) if m else 16000
         if len(datos) < rate:  # menos de medio segundo (2 bytes por muestra)
-            return respuesta(False, "No te he oido")
+            return respuesta(False, "No te he oido", frase="luzeago")
         wav = pcm_a_wav(datos, rate)
         log.info("Voz: %.1f s", len(datos) / 2 / rate)
     else:
         wav = datos
         if len(wav) < 1000:
-            return respuesta(False, "No te he oido")
+            return respuesta(False, "No te he oido", frase="luzeago")
     return ejecutar(cerebro.entender(wav))
 
 
@@ -175,15 +189,29 @@ def control(cmd: str):
         return respuesta(False, "Orden desconocida"), 400
     try:
         music.control(cmd)
-        return respuesta(True, mensaje_control(cmd))
+        return respuesta(True, mensaje_control(cmd), frase=frase_control(cmd))
     except Exception:
         log.exception("Error en control %s", cmd)
-        return respuesta(False, "Algo ha fallado")
+        return respuesta(False, "Algo ha fallado", frase="arazoa")
 
 
 @app.get("/estado")
 def estado():
     return respuesta(True, "")
+
+
+@app.get("/frases")
+def lista_frases():
+    return jsonify({"frases": frases.ids()})
+
+
+@app.get("/frase/<fid>")
+def frase(fid: str):
+    wav = frases.wav(fid)
+    if wav is None:
+        estado = 404 if fid not in frases.ids() else 503  # 503: gTTS sin internet
+        return Response("Frase no disponible\n", status=estado)
+    return Response(wav, mimetype="audio/wav")
 
 
 @app.get("/")

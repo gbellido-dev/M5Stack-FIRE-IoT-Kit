@@ -5,3 +5,6 @@
 
 # Datos privados (Wi-Fi)
 firmware/include/config.h
+
+# Generado por PlatformIO a partir de sdkconfig.defaults
+sdkconfig.m5stack-fire

@@ -1,0 +1,37 @@
+# Configuración de ESP-IDF para compilar Arduino como componente.
+# Hace falta porque el Arduino precompilado lleva la PSRAM a 80 MHz, y en
+# este FIRE solo funciona a 40 MHz. El resto replica lo que trae Arduino.
+#
+# Si cambias algo aquí, borra el archivo sdkconfig.m5stack-fire de la raíz
+# para que PlatformIO lo regenere.
+
+# --- Arduino ---------------------------------------------------------------
+CONFIG_AUTOSTART_ARDUINO=y
+CONFIG_ARDUINO_LOOP_STACK_SIZE=8192
+CONFIG_FREERTOS_HZ=1000
+CONFIG_MBEDTLS_PSK_MODES=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_PSK=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
+# CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1 is not set
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5760
+# CONFIG_BT_ENABLED is not set
+
+# --- Chip y flash del M5Stack FIRE (16 MB) ----------------------------------
+CONFIG_ESP32_DEFAULT_CPU_FREQ_240=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+
+# --- PSRAM a 40 MHz ---------------------------------------------------------
+CONFIG_ESP32_SPIRAM_SUPPORT=y
+CONFIG_SPIRAM_SPEED_40M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=0
+CONFIG_SPIRAM_CACHE_WORKAROUND=y
+# Si una unidad no tiene PSRAM, arranca igual (el firmware graba menos segundos)
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# Himem: con 8 MB, los 4 MB que no caben en el mapa de memoria se usan por bancos
+CONFIG_SPIRAM_BANKSWITCH_ENABLE=y
+CONFIG_SPIRAM_BANKSWITCH_RESERVE=8

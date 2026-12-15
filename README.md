@@ -31,6 +31,29 @@ cabe, se desplaza). El fondo y los LEDs laterales cambian de color:
 
 ![Caras del mando: esperando, escuchando, pensando, marchando, sonando, error y dormido](docs/caras.png)
 
+### 🗣️ El ayudante habla en euskera
+
+El FIRE va guiando con frases cortas por su altavoz, moviendo la boca:
+
+| Momento | Dice |
+|---|---|
+| Al encenderse | *Kaixo! Eskatu abesti bat.* |
+| Al pulsar A, justo antes de escuchar | *Prest nago!* |
+| Si se suelta A demasiado pronto | *Mantendu botoia sakatuta hitz egiteko.* |
+| Tras soltar A, mientras piensa | *Ados, bila nabil.* |
+| Ha encontrado la canción | *Hor doa!* |
+| Orden hecha ("más alto", pausa…) / botón C | *Ados!* / *Hurrengoa!* |
+| No ha entendido / no la encuentra | *Ez dut ulertu. Berriro?* / *Ez dut aurkitu. Beste bat?* |
+| Algo ha fallado | *Arazo bat dago.* |
+
+Los textos están en `server/frases.py`. El servidor los convierte en audio con
+la voz de Google Translate (gTTS) y el FIRE los descarga al arrancar. Si
+preferís vuestra propia voz, grabad `server/frases/<id>.wav` (o `.mp3`), por
+ejemplo `server/frases/prest.wav`, y reiniciad el servicio y el FIRE.
+
+> Con "Prest nago!" el FIRE todavía no escucha: hay que esperar a que acabe la frase
+> y empezar a hablar después (la cara se pone roja con los ojos bien abiertos).
+
 ---
 
 ## 1. Elegir el "cerebro" (gratis)
@@ -99,8 +122,11 @@ interfaz de moOde.
 1. Instala **Visual Studio Code** y, dentro, la extensión **PlatformIO IDE**
    (al abrir el repo, VS Code te la recomienda automáticamente).
 2. En VS Code: *File → Open Folder…* y abre la **carpeta del repositorio** entera.
-   PlatformIO detecta el proyecto por el `platformio.ini` de la raíz; la primera
-   vez tarda unos minutos en descargar las herramientas del ESP32.
+   PlatformIO detecta el proyecto por el `platformio.ini` de la raíz. La primera
+   compilación tarda bastante (10–20 minutos): descarga ESP-IDF y compila Arduino
+   desde cero. Hace falta para poner la PSRAM del FIRE a **40 MHz**: el Arduino
+   precompilado la lleva a 80 MHz, y a esa velocidad la de este FIRE falla. La
+   configuración está en `sdkconfig.defaults`.
 3. Copia `firmware/include/config.example.h` como `firmware/include/config.h` y rellena:
    - el nombre y la contraseña de tu Wi‑Fi (tiene que ser de **2,4 GHz**: el ESP32 no usa 5 GHz);
    - `SERVER_URL` con la IP de la Pi, por ejemplo `http://192.168.1.50:8080`.
@@ -120,6 +146,8 @@ interfaz de moOde.
 | "Mi cerebro no responde" | Falta la clave de Gemini, no hay internet o se ha agotado la cuota gratuita diaria |
 | "No la encuentro" / "Algo ha fallado" | YouTube cambió algo: `sudo /etc/cron.weekly/moode-voz-ytdlp` actualiza yt-dlp. Mira `journalctl -u moode-voz -f` |
 | Entiende mal | Hablar a 10–20 cm del FIRE, porque el micrófono es pequeño. Con Gemini entiende bastante mejor |
+| El FIRE pita en lugar de hablar | No ha podido descargar las frases: lo reintenta cada minuto. En la Pi, `curl -o /tmp/p.wav http://IP:8080/frase/prest` debe dar un WAV (gTTS necesita internet) |
+| Dice "Sin PSRAM" al arrancar | La PSRAM no responde: graba solo 2–3 s y no habla. Mira el monitor serie (`PSRAM: ... bytes`) |
 | Ha dejado de funcionar el modelo de Gemini | Google retira modelos antiguos: cambia `GEMINI_MODEL` en `config.env` por uno actual |
 
 ---
@@ -145,13 +173,15 @@ radio.
 
 ```
 platformio.ini     Proyecto PlatformIO (en la raíz para que VS Code lo detecte)
+sdkconfig.defaults Configuración de ESP-IDF: PSRAM a 40 MHz y himem
 firmware/          Programa del M5Stack FIRE (C++, M5Unified)
-  src/main.cpp     Botones, voz por trozos, LEDs y comunicación con la Pi
+  src/main.cpp     Botones, grabación en PSRAM, frases, LEDs y comunicación con la Pi
   src/face.h       Cara animada (M5Stack-Avatar) y rótulo de texto
 server/            Servidor para la Raspberry Pi (Python, Flask)
-  app.py           API: /voz, /texto, /control/<orden>, /estado
+  app.py           API: /voz, /texto, /control/<orden>, /estado, /frases, /frase/<id>
   intent.py        Entender la frase (Gemini o Whisper local + reglas en español)
   music.py         Búsqueda en YouTube (yt-dlp) y control de moOde/MPD
+  frases.py        Frases habladas del ayudante en euskera (gTTS o grabaciones propias)
   install.sh       Instalador: dependencias, servicio systemd y actualización semanal
-  tests/           Pruebas del intérprete de frases (pytest)
+  tests/           Pruebas del intérprete y de las frases (pytest)
 ```

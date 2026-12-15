@@ -10,5 +10,5 @@
 #define SERVER_URL    "http://192.168.1.50:8080"
 
 // Segundos máximos de grabación mientras se mantiene pulsado el botón A.
-// El audio se envía mientras se habla, así que no depende de la memoria del FIRE.
-#define MAX_RECORD_SECONDS 15
+// Se graba en la PSRAM del FIRE (32 KB por segundo): 20 s ocupan 640 KB.
+#define MAX_RECORD_SECONDS 20
