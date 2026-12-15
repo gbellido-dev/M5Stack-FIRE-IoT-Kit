@@ -30,6 +30,7 @@ FRASES: dict[str, str] = {
     "luzeago":    "Mantendu botoia sakatuta hitz egiteko.",  # pulsación demasiado corta
     "bila":       "Ados, bila nabil.",                      # tras soltar A, mientras piensa
     "hor_doa":    "Hor doa!",                               # canción encontrada
+    "beste_bat":  "Ados, beste bat!",                       # "esa no": prueba otro resultado
     "ados":       "Ados!",                                  # orden hecha (más alto, pausa...)
     "hurrengoa":  "Hurrengoa!",                             # botón C / "siguiente"
     "ez_ulertu":  "Ez dut ulertu. Berriro?",                # no ha entendido la frase

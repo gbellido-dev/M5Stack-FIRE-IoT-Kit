@@ -5,6 +5,8 @@ Endpoints:
                          audio en bruto (Content-Type: audio/L16; rate=16000),
                          que el FIRE envía por trozos mientras se habla
   POST /texto            texto plano (para probar sin el FIRE)
+                         /voz y /texto con ?simular=1: entienden y buscan, pero
+                         no descargan ni ponen nada (dicen qué pondrían)
   POST /control/<cmd>    pausa | seguir | parar | siguiente | anterior |
                          subir_volumen | bajar_volumen
   GET  /estado           qué está sonando
@@ -100,7 +102,7 @@ def pcm_a_wav(pcm: bytes, rate: int) -> bytes:
 
 
 def respuesta(ok: bool, mensaje: str, oido: str = "", titulo: str | None = None,
-              frase: str = ""):
+              frase: str = "", extra: dict | None = None):
     try:
         st = music.estado()
     except Exception as e:
@@ -115,6 +117,7 @@ def respuesta(ok: bool, mensaje: str, oido: str = "", titulo: str | None = None,
         "estado": st.get("estado", "stop"),
         "oido": oido,
         "frase": frase,  # id de la frase que dice el FIRE (ver frases.py)
+        **(extra or {}),
     })
 
 
@@ -138,18 +141,38 @@ def frase_control(cmd: str) -> str:
     return "hurrengoa" if cmd == "siguiente" else "ados"
 
 
-def ejecutar(intent: Intent):
-    log.info("Oído: %r -> %s %r", intent.oido, intent.accion, intent.busqueda)
+def ordenar_candidatos(intent: Intent):
+    """El cerebro (Gemini) elige cuáles de los resultados son la canción pedida.
+    El modo local no sabe elegir: se queda con el orden de YouTube."""
+    if not hasattr(cerebro, "elegir"):
+        return None
+    return lambda candidatos: cerebro.elegir(intent.oido, intent.busqueda, candidatos)
+
+
+def ejecutar(intent: Intent, simular: bool = False):
+    """Con simular=True entiende y busca, pero no descarga ni pone nada:
+    la respuesta dice qué pondría (para probar sin molestar en casa)."""
+    log.info("Oído: %r -> %s %r%s", intent.oido, intent.accion, intent.busqueda,
+             " (simulado)" if simular else "")
+    extra = {"accion": intent.accion, "busqueda": intent.busqueda} if simular else None
     if intent.accion == "nada":
         return respuesta(False, intent.mensaje or "No te he entendido", intent.oido,
-                         frase="ez_ulertu")
+                         frase="ez_ulertu", extra=extra)
     try:
-        if intent.accion == "poner":
-            r = music.poner(intent.busqueda)
+        if intent.accion in ("poner", "otra"):
+            if intent.accion == "poner":
+                r = music.poner(intent.busqueda, ordenar_candidatos(intent), simular=simular)
+                ok_msg, ok_frase = intent.mensaje or "Marchando!", "hor_doa"
+            else:
+                r = music.otra(simular=simular)
+                ok_msg, ok_frase = "Probamos otra!", "beste_bat"
+            if simular:
+                extra["candidatos"] = r.get("candidatos", [])
             if not r["ok"]:
-                return respuesta(False, r["mensaje"], intent.oido, frase="ez_aurkitu")
-            return respuesta(True, intent.mensaje or "Marchando!", intent.oido, r["titulo"],
-                             frase="hor_doa")
+                return respuesta(False, r["mensaje"], intent.oido, frase="ez_aurkitu", extra=extra)
+            return respuesta(True, ok_msg, intent.oido, r["titulo"], frase=ok_frase, extra=extra)
+        if simular:
+            return respuesta(True, mensaje_control(intent.accion), intent.oido, extra=extra)
         music.control(intent.accion)
         return respuesta(True, mensaje_control(intent.accion), intent.oido,
                          frase=frase_control(intent.accion))
@@ -174,13 +197,17 @@ def voz():
         wav = datos
         if len(wav) < 1000:
             return respuesta(False, "No te he oido", frase="luzeago")
-    return ejecutar(cerebro.entender(wav))
+    return ejecutar(cerebro.entender(wav), simular=_simular())
+
+
+def _simular() -> bool:
+    return request.args.get("simular", "") not in ("", "0", "no")
 
 
 @app.post("/texto")
 def texto():
-    frase = request.get_data(as_text=True) or request.args.get("q", "")
-    return ejecutar(entender_texto(frase))
+    dicho = request.get_data(as_text=True) or request.args.get("q", "")
+    return ejecutar(entender_texto(dicho), simular=_simular())
 
 
 @app.post("/control/<cmd>")

@@ -17,7 +17,7 @@ Las niñas mantienen pulsado un botón del **M5Stack FIRE**, piden una canción
 
 | Botón del FIRE | Qué hace |
 |---|---|
-| **A** (izquierda), mantener pulsado | Hablar: "pon la de Encanto", "más alto", "siguiente", "para"… |
+| **A** (izquierda), mantener pulsado | Hablar, en castellano o en euskera: "pon la de Encanto", "jarri Pirritx eta Porrotx", "más alto", "siguiente", "para", "no, esa no es"… |
 | **B** (centro) | Pausa / seguir |
 | **C** (derecha) | Siguiente canción |
 
@@ -31,6 +31,26 @@ cabe, se desplaza). El fondo y los LEDs laterales cambian de color:
 
 ![Caras del mando: esperando, escuchando, pensando, marchando, sonando, error y dormido](docs/caras.png)
 
+### 🔎 Cómo elige la canción
+
+1. Gemini escucha la frase (castellano o euskera) y decide qué buscar. Si no
+   está seguro de lo que piden, no adivina: pide que lo repitan.
+2. Se buscan los 8 primeros resultados de YouTube y Gemini elige los que de
+   verdad son la canción pedida (o canciones del artista, si piden un grupo),
+   prefiriendo la versión oficial y descartando karaokes, versiones,
+   tutoriales y vídeos que no son música.
+3. Suena el mejor. Si no era esa, basta con decir **"no, esa no es"** (o
+   *"ez, hori ez da"*) y pone el siguiente de la lista.
+
+Para probar sin que suene nada en casa, añade `?simular=1`: dice qué pondría
+y qué otros resultados tenía.
+```bash
+curl -X POST 'http://IP:8080/texto?simular=1' -d 'pirritx eta porrotx'
+```
+
+> Las frases muy cortas (un "esa no" de menos de un segundo) a veces no se
+> entienden: mejor una frase completa como "no, esa no es".
+
 ### 🗣️ El ayudante habla en euskera
 
 El FIRE va guiando con frases cortas por su altavoz, moviendo la boca:
@@ -42,6 +62,7 @@ El FIRE va guiando con frases cortas por su altavoz, moviendo la boca:
 | Si se suelta A demasiado pronto | *Mantendu botoia sakatuta hitz egiteko.* |
 | Tras soltar A, mientras piensa | *Ados, bila nabil.* |
 | Ha encontrado la canción | *Hor doa!* |
+| "No, esa no es": prueba otro resultado | *Ados, beste bat!* |
 | Orden hecha ("más alto", pausa…) / botón C | *Ados!* / *Hurrengoa!* |
 | No ha entendido / no la encuentra | *Ez dut ulertu. Berriro?* / *Ez dut aurkitu. Beste bat?* |
 | Algo ha fallado | *Arazo bat dago.* |

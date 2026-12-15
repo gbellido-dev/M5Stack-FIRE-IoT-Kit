@@ -26,6 +26,7 @@ class Music:
         self.moode_url = moode_url.rstrip("/")
         self.bloqueadas = [b.strip().lower() for b in bloqueadas if b.strip()]
         self._lock = threading.Lock()
+        self._pendientes: list[dict] = []  # candidatos de la última búsqueda, por si "esa no"
 
     # ------------------------------------------------------------------ MPD
     def _mpd(self) -> MPDClient:
@@ -51,15 +52,16 @@ class Music:
         t = texto.lower()
         return any(b in t for b in self.bloqueadas)
 
-    def buscar(self, query: str) -> dict | None:
-        """Devuelve el primer vídeo apropiado: {id, title, duration}."""
+    def buscar(self, query: str) -> list[dict]:
+        """Vídeos apropiados entre los 8 primeros: [{id, title, channel, duration}]."""
         import yt_dlp
 
         if self._bloqueada(query):
-            return None
+            return []
         opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(f"ytsearch8:{query}", download=False)
+        candidatos = []
         for e in info.get("entries") or []:
             dur = e.get("duration") or 0
             title = e.get("title") or ""
@@ -69,8 +71,11 @@ class Music:
                 continue
             if self._bloqueada(title):
                 continue
-            return {"id": e["id"], "title": title, "duration": dur}
-        return None
+            candidatos.append({
+                "id": e["id"], "title": title, "duration": dur,
+                "channel": e.get("channel") or e.get("uploader") or "",
+            })
+        return candidatos
 
     def descargar(self, video: dict) -> Path:
         """Descarga el audio (o lo reutiliza si ya se pidió antes)."""
@@ -92,11 +97,47 @@ class Music:
             return Path(ydl.prepare_filename(info))
 
     # --------------------------------------------------------- Reproducción
-    def poner(self, query: str) -> dict:
-        video = self.buscar(query)
-        if not video:
-            return {"ok": False, "mensaje": "No la encuentro"}
-        log.info("YouTube: %s -> %s (%s)", query, video["title"], video["id"])
+    def poner(self, query: str, ordenar=None, simular: bool = False) -> dict:
+        """Busca y pone la canción. `ordenar(candidatos)` devuelve los índices
+        de los que de verdad son la canción pedida, del mejor al peor (el
+        cerebro los elige); sin él, el orden de YouTube. Los que no suenan se
+        guardan por si dicen "esa no" (ver otra()).
+
+        Con simular=True no descarga ni pone nada: dice qué pondría.
+        """
+        candidatos = self.buscar(query)
+        orden = list(range(len(candidatos)))
+        if candidatos and ordenar:
+            try:
+                orden = [i for i in ordenar(candidatos) if 0 <= i < len(candidatos)]
+            except Exception:
+                log.exception("No he podido ordenar los candidatos; uso el orden de YouTube")
+        elegidos = [candidatos[i] for i in dict.fromkeys(orden)]
+        log.info("YouTube: %s -> %s", query, [f"{v['title']} ({v['id']})" for v in elegidos[:3]])
+        if not elegidos:
+            return {"ok": False, "mensaje": "No la encuentro", "candidatos": []}
+        if simular:
+            return {"ok": True, "titulo": elegidos[0]["title"],
+                    "candidatos": [v["title"] for v in elegidos]}
+        with self._lock:
+            self._pendientes = elegidos[1:]
+        return self._reproducir(elegidos[0])
+
+    def otra(self, simular: bool = False) -> dict:
+        """"Esa no": pone el siguiente candidato de la última búsqueda."""
+        with self._lock:
+            pendientes = self._pendientes
+            if not pendientes:
+                return {"ok": False, "mensaje": "No tengo otra"}
+            video = pendientes[0]
+            if not simular:
+                self._pendientes = pendientes[1:]
+        log.info("Esa no -> %s (%s)", video["title"], video["id"])
+        if simular:
+            return {"ok": True, "titulo": video["title"]}
+        return self._reproducir(video)
+
+    def _reproducir(self, video: dict) -> dict:
         archivo = self.descargar(video)
         uri = f"{self.subdir}/{archivo.name}"
 

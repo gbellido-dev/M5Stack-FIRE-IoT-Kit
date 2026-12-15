@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 ACCIONES = {
     "poner", "pausa", "seguir", "parar", "siguiente", "anterior",
-    "subir_volumen", "bajar_volumen", "nada",
+    "subir_volumen", "bajar_volumen", "otra", "nada",
 }
 
 
@@ -43,12 +43,14 @@ def fold(text: str) -> str:
 #  Reglas en español (modo local, y respaldo si Gemini falla)
 # ---------------------------------------------------------------------------
 _ORDENES = [
+    # "Esa no": la que suena no es la que querían -> otro resultado de la misma búsqueda
+    ("otra", r"\b(esa no|esta no|no es esa|no es esta|no era esa|ez da hori|hori ez)\b"),
     ("subir_volumen", r"\b(sube|subir|subelo|mas alto|mas fuerte|mas volumen)\b"),
     ("bajar_volumen", r"\b(baja|bajar|bajalo|mas bajo|mas flojo|menos volumen)\b"),
-    ("siguiente", r"\b(siguiente|pasa|salta|otra cancion|cambia|cambiala)\b"),
+    ("siguiente", r"\b(siguiente|pasa|salta|otra cancion|cambia|cambiala|hurrengoa)\b"),
     ("anterior", r"\b(anterior|la de antes|vuelve atras)\b"),
     ("seguir", r"\b(sigue|seguir|continua|reanuda|play|dale)\b"),
-    ("pausa", r"\b(pausa|para|parar|stop|calla|callate|silencio|quita)\b"),
+    ("pausa", r"\b(pausa|para|parar|stop|calla|callate|silencio|quita|gelditu|isildu)\b"),
 ]
 
 _PREFIJOS = r"""
@@ -140,28 +142,69 @@ class LocalBrain:
 
 
 _PROMPT_GEMINI = """\
-Eres el ayudante musical de una casa. Unas niñas te hablan en español para
-pedir canciones que se pondrán en el hilo musical buscándolas en YouTube.
+Eres el ayudante musical de una casa del País Vasco. Unas niñas te hablan
+para pedir canciones que se pondrán en el hilo musical buscándolas en
+YouTube. En casa se habla castellano y euskera: pueden pedir en cualquiera
+de los dos, o mezclarlos ("pon la de Pirritx eta Porrotx").
 
 Escucha el audio y responde SOLO con un JSON con estas claves:
-  "oido":     transcripción literal de lo que han dicho
+  "oido":     transcripción literal de lo que han dicho, en el idioma en
+              que lo han dicho (no la traduzcas)
   "accion":   una de: poner, pausa, seguir, parar, siguiente, anterior,
-              subir_volumen, bajar_volumen, nada
-  "busqueda": si accion es "poner", la mejor búsqueda para YouTube
-              (título de la canción y artista/película, en el idioma
-              en que la conocen; añade "en español" o "castellano" si es
-              una canción infantil o de película que piden en español).
-              Si no, "".
-  "mensaje":  frase muy corta y alegre para la pantalla (máx. 22 letras),
-              p. ej. "Marchando Frozen!".
+              subir_volumen, bajar_volumen, otra, nada
+  "busqueda": si accion es "poner", la mejor búsqueda para YouTube: título
+              de la canción y, si lo sabes, artista o película. En el idioma
+              en que la conocen: canciones vascas o pedidas en euskera
+              (Pirritx eta Porrotx, Txirri Mirri eta Txiribiton, Gozategi,
+              Izaro...), en euskera; canciones infantiles o de película
+              pedidas en castellano, añade "castellano". Si no, "".
+  "mensaje":  frase muy corta y alegre para la pantalla (máx. 22 letras, sin
+              tildes), p. ej. "Marchando Frozen!".
 
 Reglas:
 - Entiende cómo hablan las niñas: "la de la reina del hielo que canta"
   -> "Suéltalo Frozen castellano".
+- "otra": cuando dicen que la canción que suena NO es la que querían
+  ("esa no", "no es esa", "ez da hori", "hori ez"). No es lo mismo que
+  "siguiente" ("pasa", "la siguiente", "hurrengoa"), que pasa de canción.
+- NO adivines. Si no estás seguro de qué canción piden (palabras sin
+  sentido, audio confuso, un nombre que no reconoces), usa accion "nada" y
+  mensaje "Repitelo, porfa!". Es mejor preguntar que poner otra cosa.
 - Si piden algo no apropiado para niñas, usa accion "nada" y un mensaje
   amable como "Esa no, elige otra!".
-- Si no se entiende o no hay voz, accion "nada" y mensaje "No te he oido".
+- Si no hay voz, accion "nada" y mensaje "No te he oido".
 """
+
+_PROMPT_ELEGIR = """\
+Unas niñas han pedido una canción para el hilo musical de casa (se habla
+castellano y euskera).
+Lo que han dicho: "{pedido}"
+Búsqueda hecha en YouTube: "{busqueda}"
+
+Resultados:
+{lista}
+
+Elige los resultados que sirven y ordénalos del mejor al peor:
+- Si piden una canción concreta, solo esa canción. Prefiere la versión
+  original u oficial (canal del artista, "- Topic", VEVO, la película), en
+  el idioma en que la pidieron.
+- Si piden un artista, grupo o disco ("Pirritx eta Porrotx", "Izaro"), vale
+  cualquier canción suya: primero las oficiales y más conocidas.
+- Si piden algo genérico ("una de piratas"), vale cualquier canción
+  infantil que encaje.
+- Solo canciones: descarta lo que no es música (making-of, "cómo se hizo",
+  entrevistas, tutoriales, reacciones, noticias) y, salvo que lo pidan,
+  karaoke, versiones y recopilaciones.
+- Si dudas de si un resultado sirve, ponlo al final en vez de descartarlo.
+Si ninguno sirve, devuelve una lista vacía.
+
+Responde SOLO con un JSON: {{"orden": [índices]}}
+"""
+
+
+def _mmss(segundos) -> str:
+    s = int(segundos or 0)
+    return f"{s // 60}:{s % 60:02d}" if s else "?"
 
 
 class GeminiBrain:
@@ -201,6 +244,31 @@ class GeminiBrain:
             if self.respaldo:
                 return self.respaldo.entender(wav_bytes)
             return Intent("nada", mensaje="Mi cerebro no responde", oido="")
+
+    def elegir(self, pedido: str, busqueda: str, candidatos: list[dict]) -> list[int]:
+        """Índices de los candidatos que son la canción pedida, del mejor al peor.
+        Si Gemini falla, el orden de YouTube."""
+        from google.genai import types
+
+        lista = "\n".join(
+            f"{i}. {c['title']} | canal: {c.get('channel') or '?'} | {_mmss(c.get('duration'))}"
+            for i, c in enumerate(candidatos)
+        )
+        prompt = _PROMPT_ELEGIR.format(pedido=pedido or busqueda, busqueda=busqueda, lista=lista)
+        try:
+            resp = self.client.models.generate_content(
+                model=self.model, contents=[prompt],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json", temperature=0.0,
+                ),
+            )
+            orden = json.loads(resp.text).get("orden", [])
+            orden = [int(i) for i in orden if str(i).lstrip("-").isdigit()]
+            log.info("Gemini elige %s de %d resultados para %r", orden, len(candidatos), busqueda)
+            return orden
+        except Exception as e:
+            log.warning("Gemini no ha podido elegir: %s", e)
+            return list(range(len(candidatos)))
 
 
 def duracion_wav(wav_bytes: bytes) -> float:
